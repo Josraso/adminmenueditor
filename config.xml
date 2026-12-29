@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<module>
+    <name>adminmenueditor</name>
+    <displayName><![CDATA[Editor de menús del admin]]></displayName>
+    <version><![CDATA[1.1.0]]></version>
+    <description><![CDATA[Reordena, renombra, oculta y añade menús de la barra lateral del back-office.]]></description>
+    <author><![CDATA[josra]]></author>
+    <tab><![CDATA[administration]]></tab>
+    <confirmUninstall><![CDATA[Se restaurarán los menús originales y se eliminarán los creados con el editor. ¿Continuar?]]></confirmUninstall>
+    <is_configurable>1</is_configurable>
+    <need_instance>0</need_instance>
+    <limited_countries></limited_countries>
+</module>

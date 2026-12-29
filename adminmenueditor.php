@@ -1,199 +1,329 @@
 <?php
+/**
+ * Editor de men煤s del back-office.
+ *
+ * @author josra
+ */
 if (!defined('_PS_VERSION_')) {
     exit;
 }
 
-class AdminMenuEditor extends Module
+require_once dirname(__FILE__) . '/classes/AdminmenueditorUpdater.php';
+require_once dirname(__FILE__) . '/classes/AdminmenueditorMenu.php';
+
+class Adminmenueditor extends Module
 {
-    const TAB_CLASS = 'AdminAdminMenuEditor';
-    const BACKUP_TABLE = 'tab_ame_backup';
-    const CFG_LINKS = 'AME_EXTERNAL_LINKS';
+    /** M贸dulo que edita los mismos men煤s: no pueden funcionar los dos a la vez */
+    const RIVAL = 'josrafavoritos';
+
+    /** Pesta帽a que creaba la 1.0.0 */
+    const OLD_TAB = 'AdminAdminMenuEditor';
+
+    /** @var AdminmenueditorMenu|null */
+    protected $menu;
 
     public function __construct()
     {
         $this->name = 'adminmenueditor';
         $this->tab = 'administration';
-        $this->version = '1.0.0';
-        $this->author = 'Tu nombre';
+        $this->version = '1.1.0';
+        $this->author = 'josra';
         $this->need_instance = 0;
         $this->bootstrap = true;
-        $this->ps_versions_compliancy = ['min' => '8.0.0', 'max' => '9.99.99'];
+        $this->ps_versions_compliancy = array('min' => '1.7.0.0', 'max' => '9.99.99');
 
         parent::__construct();
 
-        $this->displayName = 'Editor de men鷖 del admin';
-        $this->description = 'Reordena, renombra, oculta y a馻de men鷖 de la barra lateral del back-office (estilo PrestaShop 1.6).';
-        $this->confirmUninstall = 'Se restaurar醤 los men鷖 originales y se eliminar醤 los creados con el editor. 緾ontinuar?';
+        $this->displayName = 'Editor de men煤s del admin';
+        $this->description = 'Reordena, renombra, oculta y a帽ade men煤s de la barra lateral del back-office.';
+        $this->confirmUninstall = 'Se restaurar谩n los men煤s originales y se eliminar谩n los creados con el editor. 驴Continuar?';
     }
+
+    /* ------------------------------------------------------------------ */
+    /* Instalaci贸n                                                         */
+    /* ------------------------------------------------------------------ */
 
     public function install()
     {
         return parent::install()
-            && $this->createBackupTable()
-            && $this->installTab()
-            && $this->registerHook('displayAdminNavBarBeforeEnd');
+            && $this->ensureSetup()
+            && $this->getUpdater()->registerHooks();
     }
 
     public function uninstall()
     {
-        $this->restoreBackup(true);
-        Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . self::BACKUP_TABLE . '`');
-        Configuration::deleteByName(self::CFG_LINKS);
+        $this->getUpdater()->notifyUninstall();
+
+        try {
+            $this->getMenu()->uninstall();
+        } catch (Exception $e) {
+            $this->_errors[] = 'No se han podido restaurar los men煤s originales: ' . $e->getMessage();
+
+            return false;
+        }
+
+        Configuration::deleteByName('AME_EXTERNAL_LINKS');
+        Configuration::deleteByName('ADMINMENUEDITOR_UPD_TS');
+        Configuration::deleteByName('ADMINMENUEDITOR_UPD_INFO');
+        Configuration::deleteByName('ADMINMENUEDITOR_UPD_SU');
+        Configuration::deleteByName('ADMINMENUEDITOR_UPD_LT');
 
         return parent::uninstall();
     }
 
-    public function getContent()
+    /**
+     * Deja lista la tabla, el hook del men煤 y la copia original. Se llama al instalar, al
+     * actualizar y al abrir la configuraci贸n (por si los archivos se subieron por FTP).
+     */
+    public function ensureSetup()
     {
-        Tools::redirectAdmin(
-            $this->context->link->getAdminLink(self::TAB_CLASS, true, [], ['module' => $this->name])
-        );
-    }
-
-    private function installTab()
-    {
-        $tab = new Tab();
-        $tab->class_name = self::TAB_CLASS;
-        $tab->module = $this->name;
-        $tab->icon = 'edit';
-        $tab->id_parent = (int) Tab::getIdFromClassName('AdminAdvancedParameters');
-        $tab->position = (int) Db::getInstance()->getValue(
-            'SELECT IFNULL(MAX(position), 0) + 1 FROM `' . _DB_PREFIX_ . 'tab` WHERE id_parent = ' . (int) $tab->id_parent
-        );
-        $tab->name = [];
-        foreach (Language::getLanguages(true) as $lang) {
-            $tab->name[(int) $lang['id_lang']] = 'Editor de men鷖';
-        }
-
-        if (!$tab->add()) {
+        if (!$this->isRegisteredInHook('displayAdminNavBarBeforeEnd') && !$this->registerHook('displayAdminNavBarBeforeEnd')) {
             return false;
         }
 
-        return $this->grantAccess((int) $tab->id, 1);
+        // Restos de la 1.0.0
+        $oldTab = (int) Tab::getIdFromClassName(self::OLD_TAB);
+        if ($oldTab) {
+            $tab = new Tab($oldTab);
+            $tab->delete();
+        }
+        Db::getInstance()->execute('DROP TABLE IF EXISTS `' . _DB_PREFIX_ . 'tab_ame_backup`');
+
+        return $this->getMenu()->setup();
     }
 
-    public function grantAccess($idTab, $idProfile = 1)
+    /** Desactivado, nadie traduce los enlaces propios: se esconden para que no den error */
+    public function disable($force_all = false)
     {
-        if (Db::getInstance()->getValue(
-            'SELECT 1 FROM `' . _DB_PREFIX_ . 'access` WHERE id_profile = ' . (int) $idProfile . ' AND id_tab = ' . (int) $idTab
-        )) {
-            return true;
+        $result = parent::disable($force_all);
+        if ($result) {
+            $this->getMenu()->setLinksEnabled(false);
         }
 
-        return Db::getInstance()->execute(
-            'INSERT INTO `' . _DB_PREFIX_ . 'access` (`id_profile`, `id_tab`, `view`, `add`, `edit`, `delete`)
-             VALUES (' . (int) $idProfile . ', ' . (int) $idTab . ', 1, 1, 1, 1)'
-        );
+        return $result;
     }
 
-    private function createBackupTable()
+    public function enable($force_all = false)
     {
-        if (!Db::getInstance()->execute('
-            CREATE TABLE IF NOT EXISTS `' . _DB_PREFIX_ . self::BACKUP_TABLE . '` (
-                `id_tab` INT UNSIGNED NOT NULL,
-                `id_parent` INT UNSIGNED NOT NULL DEFAULT 0,
-                `position` INT UNSIGNED NOT NULL DEFAULT 0,
-                `active` TINYINT UNSIGNED NOT NULL DEFAULT 1,
-                `icon` VARCHAR(255) DEFAULT NULL,
-                PRIMARY KEY (`id_tab`)
-            ) ENGINE=' . _MYSQL_ENGINE_ . ' DEFAULT CHARSET=utf8mb4
-        ')) {
-            return false;
+        $result = parent::enable($force_all);
+        if ($result) {
+            $this->getMenu()->setLinksEnabled(true);
         }
 
-        return Db::getInstance()->execute('
-            INSERT IGNORE INTO `' . _DB_PREFIX_ . self::BACKUP_TABLE . '` (`id_tab`, `id_parent`, `position`, `active`, `icon`)
-            SELECT `id_tab`, `id_parent`, `position`, `active`, `icon` FROM `' . _DB_PREFIX_ . 'tab`
-        ');
+        return $result;
     }
 
-    public function restoreBackup($removeEditorTab = false)
+    public function getUpdater()
     {
-        $sql = 'SELECT id_tab FROM `' . _DB_PREFIX_ . 'tab` WHERE `module` = \'' . pSQL($this->name) . '\'';
-        if (!$removeEditorTab) {
-            $sql .= ' AND `class_name` != \'' . pSQL(self::TAB_CLASS) . '\'';
-        }
-        foreach ((array) Db::getInstance()->executeS($sql) as $row) {
-            $tab = new Tab((int) $row['id_tab']);
-            if (Validate::isLoadedObject($tab)) {
-                $tab->delete();
-            }
-        }
-        Configuration::deleteByName(self::CFG_LINKS);
-
-        if ($this->backupTableExists()) {
-            Db::getInstance()->execute('
-                UPDATE `' . _DB_PREFIX_ . 'tab` t
-                INNER JOIN `' . _DB_PREFIX_ . self::BACKUP_TABLE . '` b ON b.`id_tab` = t.`id_tab`
-                SET t.`id_parent` = b.`id_parent`, t.`position` = b.`position`,
-                    t.`active` = b.`active`, t.`icon` = b.`icon`
-            ');
-        }
-
-        foreach ((array) Db::getInstance()->executeS('SELECT DISTINCT id_parent FROM `' . _DB_PREFIX_ . 'tab`') as $row) {
-            $this->normalizePositions((int) $row['id_parent']);
-        }
-
-        return true;
+        return new AdminmenueditorUpdater($this);
     }
 
-    public function normalizePositions($idParent)
+    public function getMenu()
     {
-        $rows = Db::getInstance()->executeS('
-            SELECT id_tab FROM `' . _DB_PREFIX_ . 'tab`
-            WHERE id_parent = ' . (int) $idParent . '
-            ORDER BY position ASC, id_tab ASC
-        ');
-        $i = 1;
-        foreach ((array) $rows as $row) {
-            Db::getInstance()->execute(
-                'UPDATE `' . _DB_PREFIX_ . 'tab` SET position = ' . ($i++) . ' WHERE id_tab = ' . (int) $row['id_tab']
-            );
+        if ($this->menu === null) {
+            $this->menu = new AdminmenueditorMenu();
+        }
+
+        return $this->menu;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Hooks                                                               */
+    /* ------------------------------------------------------------------ */
+
+    public function hookActionAdminControllerSetMedia($params)
+    {
+        $this->getUpdater()->maybePing();
+
+        try {
+            // Al actualizar las traducciones, PrestaShop pisa los nombres de los men煤s
+            $this->getMenu()->reapplyNames();
+        } catch (Exception $e) {
+            // El back-office nunca debe fallar por esto
         }
     }
 
-    private function backupTableExists()
+    /** PS 8.1+: la versi贸n nueva aparece en Gestor de m贸dulos > Actualizaciones */
+    public function hookActionListModules($params)
     {
-        return (bool) Db::getInstance()->getValue(
-            "SELECT COUNT(*) FROM information_schema.tables
-             WHERE table_schema = '" . pSQL(_DB_NAME_) . "'
-             AND table_name = '" . pSQL(_DB_PREFIX_ . self::BACKUP_TABLE) . "'"
-        );
+        return $this->getUpdater()->getNativeModuleList();
     }
 
-    public function saveExternalLink($className, $url)
+    /** Pone su direcci贸n de verdad a los men煤s que son enlaces */
+    public function hookDisplayAdminNavBarBeforeEnd($params)
     {
-        $map = $this->getExternalLinks();
-        $map[$className] = $url;
-        Configuration::updateValue(self::CFG_LINKS, json_encode($map));
-    }
-
-    public function getExternalLinks()
-    {
-        $map = json_decode((string) Configuration::get(self::CFG_LINKS), true);
-
-        return is_array($map) ? $map : [];
-    }
-
-    public function hookDisplayAdminNavBarBeforeEnd()
-    {
-        $links = $this->getExternalLinks();
-        if (!$links) {
+        $map = $this->getMenu()->getLinkTargets();
+        if (!$map) {
+            return '';
+        }
+        $json = json_encode($map, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+        if ($json === false) {
             return '';
         }
 
-        return '<script>
-        document.addEventListener("DOMContentLoaded", function () {
-            var map = ' . json_encode($links) . ';
-            document.querySelectorAll(\'a[href*="controller="]\').forEach(function (a) {
-                var href = a.getAttribute("href") || "";
-                Object.keys(map).forEach(function (cls) {
-                    if (href.indexOf("controller=" + cls) !== -1) {
-                        a.setAttribute("href", map[cls]);
+        return '<script>(function (map) {
+            function run() {
+                document.querySelectorAll(\'a[href*="controller=AmeLink"]\').forEach(function (a) {
+                    var m = /[?&]controller=(AmeLink[A-Za-z0-9]+)/.exec(a.getAttribute("href") || "");
+                    var t = m && map[m[1]];
+                    if (!t) { return; }
+                    if (!t.url) {
+                        var li = a.closest("li");
+                        if (li && li.id.slice(-m[1].length) === m[1]) { li.style.display = "none"; }
+                        return;
+                    }
+                    a.setAttribute("href", t.url);
+                    var own = a.closest("li");
+                    if (t.blank && own && own.id.slice(-m[1].length) === m[1]) {
+                        a.setAttribute("target", "_blank");
+                        a.setAttribute("rel", "noopener");
                     }
                 });
-            });
-        });
-        </script>';
+            }
+            run();
+            document.addEventListener("DOMContentLoaded", run);
+        })(' . $json . ');</script>';
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Configuraci贸n                                                       */
+    /* ------------------------------------------------------------------ */
+
+    public function getContent()
+    {
+        if (Tools::getValue('ame_action')) {
+            $this->processAjax((string) Tools::getValue('ame_action'));
+        }
+
+        $updater = $this->getUpdater();
+        $output = $updater->processRequest();
+
+        if ($this->hasRival()) {
+            $output .= $this->displayError($this->rivalText());
+            $form = '';
+        } elseif (!$this->ensureSetup()) {
+            $output .= $this->displayError('No se ha podido preparar el m贸dulo en la base de datos: ' . Db::getInstance()->getMsgError());
+            $form = '';
+        } else {
+            $form = $this->renderEditor();
+        }
+
+        $info = $updater->getInfo();
+        $panel = $updater->renderPanel();
+
+        return !empty($info['update_available'])
+            ? $output . $panel . $form
+            : $output . $form . $panel;
+    }
+
+    protected function hasRival()
+    {
+        return Module::isInstalled(self::RIVAL) && Module::isEnabled(self::RIVAL);
+    }
+
+    protected function rivalText()
+    {
+        return 'El editor de men煤s no funciona mientras el m贸dulo josrafavoritos est茅 activo, porque los dos cambian los mismos men煤s. '
+            . 'Para usar este, desactiva antes josrafavoritos en M贸dulos > Gestor de m贸dulos.';
+    }
+
+    /** Direcci贸n de la configuraci贸n que admite GET y POST en cada versi贸n */
+    public function getModuleUrl(array $extra = array())
+    {
+        if (version_compare(_PS_VERSION_, '9.0.0', '>=')) {
+            return $this->context->link->getAdminLink('AdminModules', true, array_merge(array(
+                'route' => 'admin_module_configure_action',
+                'module_name' => $this->name,
+            ), $extra));
+        }
+
+        return Tools::getShopDomainSsl(true) . __PS_BASE_URI__ . basename(_PS_ADMIN_DIR_)
+            . '/index.php?controller=AdminModules&configure=' . $this->name
+            . '&token=' . Tools::getAdminTokenLite('AdminModules')
+            . ($extra ? '&' . http_build_query($extra) : '');
+    }
+
+    protected function renderEditor()
+    {
+        $languages = array();
+        foreach (Language::getLanguages(false) as $lang) {
+            $languages[] = array('iso' => $lang['iso_code'], 'name' => $lang['name']);
+        }
+        $data = array(
+            'url' => $this->getModuleUrl(),
+            'languages' => $languages,
+            'icons' => AdminmenueditorMenu::getIcons(),
+            'state' => $this->getMenu()->getEditorData(),
+        );
+
+        $path = $this->getPathUri() . 'views/';
+        $this->context->smarty->assign(array(
+            'ame_json' => json_encode($data, JSON_HEX_TAG | JSON_HEX_AMP),
+            'ame_css' => $path . 'css/admin.css?v=' . $this->version,
+            'ame_js' => $path . 'js/admin.js?v=' . $this->version,
+        ));
+
+        return $this->context->smarty->fetch(_PS_MODULE_DIR_ . $this->name . '/views/templates/admin/editor.tpl');
+    }
+
+    protected function processAjax($action)
+    {
+        $response = array('ok' => true);
+        try {
+            if ($this->hasRival()) {
+                throw new Exception($this->rivalText());
+            }
+            if (!$this->active) {
+                throw new Exception('El m贸dulo est谩 desactivado: act铆valo para cambiar los men煤s.');
+            }
+            $payload = json_decode((string) Tools::getValue('ame_data', '{}'), true);
+            if (!is_array($payload)) {
+                throw new Exception('Los datos han llegado incompletos al servidor. Recarga la p谩gina y vuelve a probar.');
+            }
+            $menu = $this->getMenu();
+            switch ($action) {
+                case 'order':
+                    $menu->saveOrder($payload);
+                    break;
+                case 'toggle':
+                    $menu->toggle($payload);
+                    break;
+                case 'save':
+                    $menu->saveTab($payload);
+                    break;
+                case 'add':
+                    $menu->addTab($payload);
+                    break;
+                case 'delete':
+                    $menu->deleteTab($payload);
+                    break;
+                case 'undo':
+                    $menu->undo();
+                    break;
+                case 'restore':
+                    $menu->restoreCopy($payload);
+                    break;
+                case 'import':
+                    $response['message'] = $menu->import($payload);
+                    break;
+                case 'export':
+                    $response['export'] = $menu->export();
+                    break;
+                default:
+                    throw new Exception('Acci贸n desconocida: ' . $action . '.');
+            }
+            $response['state'] = $menu->getEditorData();
+        } catch (Exception $e) {
+            $response = array('ok' => false, 'error' => $e->getMessage());
+        } catch (Throwable $e) {
+            $response = array('ok' => false, 'error' => 'Fallo interno: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ').');
+        }
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($response);
+        exit;
     }
 }
